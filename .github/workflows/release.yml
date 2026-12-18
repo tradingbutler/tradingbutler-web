@@ -5,9 +5,12 @@ on:
     branches:
       - master
 
+# Queue releases, never cancel one: a cancelled run can stop after the image is
+# pushed but before the version commit and tag, and the next run would then
+# publish different code under the same version.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref_name }}
+  cancel-in-progress: false
 
 env:
   CI: true
@@ -39,19 +42,19 @@ jobs:
         with:
           bun-version-file: .bun-version
 
-      - name: Install dependencies
-        run: bun install --frozen-lockfile
-
+      # Only edits package.json, so it needs no installed dependencies: they're
+      # installed inside the image build.
       - name: Bump version
         run: bun pm version patch --no-git-tag-version
 
-      - name: Read version
+      - name: Read versions
         id: version
-        run: echo "version=$(bun --print "require('./package.json').version")" >> $GITHUB_OUTPUT
+        run: |
+          echo "version=$(bun --print "require('./package.json').version")" >> "$GITHUB_OUTPUT"
+          echo "bun=$(cat .bun-version)" >> "$GITHUB_OUTPUT"
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v4
-
+      # No QEMU: every build stage runs on the runner's platform (see Dockerfile)
+      # and the arm64 image only copies the built output.
       - name: Set up Docker buildx
         uses: docker/setup-buildx-action@v4
         with:
@@ -63,17 +66,33 @@ jobs:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_PASSWORD }}
 
+      # The Dockerfile's test stage, on the same installed dependencies and
+      # source the image is built from. Nothing is pushed if it fails.
+      - name: Unit tests
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: test
+          build-args: |
+            BUN_VERSION=${{ steps.version.outputs.bun }}
+          cache-from: type=gha,scope=web-test
+          cache-to: type=gha,scope=web-test,mode=max
+
       - name: Build and push Docker image
         uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
           push: true
+          build-args: |
+            BUN_VERSION=${{ steps.version.outputs.bun }}
           tags: |
             dimitrmok/tradingbutler-web:${{ steps.version.outputs.version }}
             dimitrmok/tradingbutler-web:latest
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: |
+            type=gha,scope=web
+            type=gha,scope=web-test
+          cache-to: type=gha,scope=web,mode=max
 
       - name: Commit and push version bump
         run: |
