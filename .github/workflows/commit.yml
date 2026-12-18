@@ -1,0 +1,60 @@
+name: Commit
+
+# Branch pipeline: every push to a branch other than master. Runs the unit
+# tests and builds the image for both architectures (nothing is pushed or
+# tagged), so breakage shows up on the branch instead of in the release.
+# Merges to master run release.yml.
+#
+# Push only, no pull_request trigger: these are self-hosted runners with the
+# host's Docker socket, so code from forks must never run on them.
+
+on:
+  push:
+    branches-ignore:
+      - master
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref_name }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  Checks:
+    runs-on: self-hosted
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Bun version
+        id: bun
+        run: echo "version=$(cat .bun-version)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Docker buildx
+        uses: docker/setup-buildx-action@v4
+        with:
+          driver-opts: network=host
+
+      - name: Unit tests
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: test
+          build-args: |
+            BUN_VERSION=${{ steps.bun.outputs.version }}
+          cache-from: type=gha,scope=web-test
+          cache-to: type=gha,scope=web-test,mode=max
+
+      - name: Build image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64,linux/arm64
+          push: false
+          build-args: |
+            BUN_VERSION=${{ steps.bun.outputs.version }}
+          cache-from: |
+            type=gha,scope=web
+            type=gha,scope=web-test
+          cache-to: type=gha,scope=web,mode=max
